@@ -47,36 +47,17 @@ class DHTObject:
         self.max_humidity: float = data.get("MAX_HUMIDITY", 100.0)
         self.dht_temp_change_threshold: float = data.get("DHT_TEMP_CHANGE_THRESHOLD", 0.5)
         self.dht_humidity_change_threshold: float = data.get("DHT_HUMIDITY_CHANGE_THRESHOLD", 5.0)
+        self.max_temp_jump: float = data.get("MAX_TEMP_JUMP", 3.0)
+        self.max_humidity_jump: float = data.get("MAX_HUMIDITY_JUMP", 10.0)
+        self._consecutive_spikes: int = 0
+        self._max_allowed_spikes: int = data.get("MAX_ALLOWED_SPIKES", 3)
         self.dht_lock = Lock()
         self.last_logged_dht_temp: float | None = None
         self.last_logged_dht_humidity: float | None = None
         self._thread_started = False
-        self.dht_device: Any
+        self.dht_device: Any = None
 
-        # Get the pin from board using the pin number and Dynamically create the DHT sensor based on sensor type
-        pin: Any | None = None
-        try:
-            if self.dht_pin is None:
-                raise ValueError("dht_pin is required to initialize the DHT sensor")
-            pin = getattr(board, f"D{self.dht_pin}")
-            sensor_pin: Any = cast(Any, pin)
-            if self.sensor_type == "DHT22":
-                self.dht_device = adafruit_dht.DHT22(sensor_pin)
-            elif self.sensor_type == "DHT11":
-                self.dht_device = adafruit_dht.DHT11(sensor_pin)
-            elif self.sensor_type == "DHT21":
-                self.dht_device = adafruit_dht.DHT21(sensor_pin)
-            else:
-                # Fallback to DHT22 if sensor type is not recognized
-                logger.warning(f"Unknown sensor type {self.sensor_type}, defaulting to DHT22")
-                self.dht_device = adafruit_dht.DHT22(sensor_pin)
-            if hasattr(self.dht_device, "is_dummy") and self.dht_device.is_dummy():
-                return
-            logger.debug(f"DHT{self.sensor_type} sensor initialized on pin D{self.dht_pin}")
-        except (AttributeError, NotImplementedError, RuntimeError, OSError, ValueError) as e:
-            logger.error(f"Failed to initialize DHT sensor: {e}")
-            logger.warning("Using DummyDHT")
-            self.dht_device = adafruit_dht.DHT22(cast(Any, pin))
+        self._initialize_sensor()
 
     def get_pin(self) -> int | None:
         """Get current DHT pin"""
@@ -111,6 +92,41 @@ class DHTObject:
             except (RuntimeError, TypeError, AttributeError) as e:
                 logger.error(f"Error in humidity callback: {e}")
 
+    def _initialize_sensor(self) -> None:
+        """Release GPIO resources and re-initialize the DHT sensor."""
+        try:
+            if hasattr(self.dht_device, "exit"):
+                self.dht_device.exit()
+        except (RuntimeError, OSError, AttributeError) as e:
+            logger.debug(f"Error during DHT exit on reset: {e}")
+
+        sleep(2)
+        # Get the pin from board using the pin number and Dynamically create the DHT sensor based on sensor type
+        pin: Any | None = None
+        try:
+            if self.dht_pin is None:
+                raise ValueError("dht_pin is required to initialize the DHT sensor")
+            pin = getattr(board, f"D{self.dht_pin}")
+            sensor_pin: Any = cast(Any, pin)
+            if self.sensor_type == "DHT22":
+                self.dht_device = adafruit_dht.DHT22(sensor_pin, use_pulseio=False)
+            elif self.sensor_type == "DHT11":
+                self.dht_device = adafruit_dht.DHT11(sensor_pin, use_pulseio=False)
+            elif self.sensor_type == "DHT21":
+                self.dht_device = adafruit_dht.DHT21(sensor_pin, use_pulseio=False)
+            else:
+                logger.warning(f"Unknown sensor type {self.sensor_type}, defaulting to DHT22")
+                self.dht_device = adafruit_dht.DHT22(sensor_pin, use_pulseio=False)
+            if hasattr(self.dht_device, "is_dummy") and self.dht_device.is_dummy():
+                return
+            logger.debug(f"DHT{self.sensor_type} sensor initialized on pin D{self.dht_pin}")
+        except (AttributeError, NotImplementedError, RuntimeError, OSError, ValueError) as e:
+            logger.error(f"Failed to initialize DHT sensor: {e}")
+            logger.warning("Using DummyDHT")
+            self.dht_device = adafruit_dht.DHT22(cast(Any, pin))
+        logger.info(f"Re-initialized {self.sensor_type} sensor on pin D{self.dht_pin}")
+
+
     def read_dht_temperature(self) -> None:
         """
         Read the temperature and humidity from the DHT sensor once
@@ -142,7 +158,7 @@ class DHTObject:
                     "try again" in error_str):
                     if attempt < max_retries - 1:
                         logger.debug(f"DHT read attempt {attempt + 1} failed (normal), retrying...")
-                        sleep(0.1)  # Small delay before retry
+                        sleep(2)  # Small delay before retry
                         continue
                     logger.debug(f"DHT sensor failed after {max_retries} attempts: {e}")
                     return
@@ -162,6 +178,21 @@ class DHTObject:
             # Only update if values are valid
             if temperature is not None and self.min_dht_temp < temperature < self.max_dht_temp:
                 rounded_temp: float = round(float(temperature), 1)
+                if (self.latest_temperature is not None and
+                        abs(rounded_temp - self.latest_temperature) > self.max_temp_jump):
+                    self._consecutive_spikes += 1
+                    logger.warning(
+                        f"Ignored unrealistic temperature spike: {rounded_temp}°C "
+                        f"(previous: {self.latest_temperature}°C, "
+                        f"spike {self._consecutive_spikes}/{self._max_allowed_spikes})"
+                    )
+                    if self._consecutive_spikes >= self._max_allowed_spikes:
+                        logger.warning("Resetting DHT sensor after consecutive spikes")
+                        self._consecutive_spikes = 0
+                        self.latest_temperature = None
+                        self._initialize_sensor()
+                    return
+                self._consecutive_spikes = 0
                 logged_info = False
                 if self.latest_temperature != rounded_temp:
                     self.latest_temperature = rounded_temp
@@ -182,6 +213,21 @@ class DHTObject:
 
             if humidity is not None and self.min_humidity <= humidity <= self.max_humidity:
                 rounded_humidity: float = round(float(humidity), 1)
+                if (self.latest_humidity is not None and
+                        abs(rounded_humidity - self.latest_humidity) > self.max_humidity_jump):
+                    self._consecutive_spikes += 1
+                    logger.warning(
+                        f"Ignored unrealistic humidity spike: {rounded_humidity}% "
+                        f"(previous: {self.latest_humidity}%, "
+                        f"spike {self._consecutive_spikes}/{self._max_allowed_spikes})"
+                    )
+                    if self._consecutive_spikes >= self._max_allowed_spikes:
+                        logger.warning("Resetting DHT sensor after consecutive humidity spikes")
+                        self._consecutive_spikes = 0
+                        self.latest_humidity = None
+                        self._initialize_sensor()
+                    return
+                self._consecutive_spikes = 0
                 logged_info = False
                 if self.latest_humidity != rounded_humidity:
                     self.latest_humidity = rounded_humidity
@@ -213,7 +259,10 @@ class DHTObject:
                 "MIN_HUMIDITY": self.min_humidity,
                 "MAX_HUMIDITY": self.max_humidity,
                 "DHT_TEMP_CHANGE_THRESHOLD": self.dht_temp_change_threshold,
-                "DHT_HUMIDITY_CHANGE_THRESHOLD": self.dht_humidity_change_threshold
+                "DHT_HUMIDITY_CHANGE_THRESHOLD": self.dht_humidity_change_threshold,
+                "MAX_TEMP_JUMP": self.max_temp_jump,
+                "MAX_HUMIDITY_JUMP": self.max_humidity_jump,
+                "MAX_ALLOWED_SPIKES": self._max_allowed_spikes
             }
 
     def save(self) -> dict[str, Any]:

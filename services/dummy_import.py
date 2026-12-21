@@ -66,17 +66,17 @@ class DummyDHT:
         return humidity, temp
 
     @staticmethod
-    def DHT22(_pin: int) -> 'DummyDHT': # pylint: disable=invalid-name
+    def DHT22(_pin: int, use_pulseio: bool = False) -> 'DummyDHT': # pylint: disable=invalid-name,unused-argument
         """Return a dummy DHT22 sensor instance"""
         return DummyDHT("DHT22")
 
     @staticmethod
-    def DHT11(_pin: int) -> 'DummyDHT': # pylint: disable=invalid-name
+    def DHT11(_pin: int, use_pulseio: bool = False) -> 'DummyDHT': # pylint: disable=invalid-name,unused-argument
         """Return a dummy DHT11 sensor instance"""
         return DummyDHT("DHT11")
 
     @staticmethod
-    def DHT21(_pin: int) -> 'DummyDHT': # pylint: disable=invalid-name
+    def DHT21(_pin: int, use_pulseio: bool = False) -> 'DummyDHT': # pylint: disable=invalid-name,unused-argument
         """Return a dummy DHT21 sensor instance"""
         return DummyDHT("DHT21")
 
