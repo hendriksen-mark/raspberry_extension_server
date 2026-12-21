@@ -1,28 +1,20 @@
-# This image just moves the correct bins to a specific folder.
-# Can also be used to compile the binaries (for an even better experience)
-FROM busybox AS binselector
-WORKDIR /opt/raspberry_extension_server
-
-# Architecture automatically set by docker eg. linux/amd64, linux/arm/v7, linux/arm64
-ARG TARGETPLATFORM
-ARG BRANCH
-ENV BRANCH=$BRANCH
-
 # ============================ Actual image from here ====================
 FROM debian:stable-slim AS prod
 WORKDIR /opt/raspberry_extension_server
 ARG TARGETPLATFORM
 ARG BRANCH
 ENV BRANCH=$BRANCH
+ENV PIP_EXTRA_INDEX_URL=https://piwheels.org/simple
 
 COPY requirements.txt ./
 
-## Install requirements
+## Install requirements & clean up build tools afterwards
 RUN apt-get update && dpkg --configure -a \
     && apt-get install --no-install-recommends -y \
         curl unzip python3 python3-pip python3-dev python3-setuptools gcc bluez git util-linux dbus \
+    && pip3 install -r requirements.txt --no-cache-dir --break-system-packages --ignore-installed \
+    && apt-get purge -y --auto-remove gcc python3-dev \
     && rm -rf /var/lib/apt/lists/*
-RUN pip3 install -r requirements.txt --no-cache-dir --break-system-packages --ignore-installed
 
 ## Install Raspberry Extension Server
 COPY ./flask_ui/ /opt/raspberry_extension_server/flask_ui/
