@@ -1,6 +1,7 @@
 """Driver for TM1637 four-digit seven-segment LED display."""
 import math
 import time
+import threading
 from typing import Any, cast
 try:
     import RPi.GPIO as IO  # type: ignore
@@ -26,16 +27,13 @@ STARTADDR: int = 0xC0
 
 class TM1637:
     """Driver for TM1637 four-digit seven-segment LED display."""
-    __double_point: bool = False
-    __clk_pin: int = 0
-    __data_pin: int = 0
-    __brightness: int = 0
-    #1.0  # default to max brightness
-    __current_data: list[int] = [0, 0, 0, 0]
-
     def __init__(self, clk: int, dio: int) -> None:
         self.__clk_pin = clk
         self.__data_pin = dio
+        self.__double_point: bool = False
+        self.__brightness: int = 0
+        self.__current_data: list[int] = [0, 0, 0, 0]
+        self.__lock = threading.RLock()
         # Clean up any previous setup on these specific pins
         try:
             IO.cleanup([self.__clk_pin, self.__data_pin])
@@ -46,53 +44,66 @@ class TM1637:
 
     def cleanup(self) -> None:
         """Stop updating clock, turn off display, and cleanup GPIO"""
-        self.clear()
-        IO.cleanup()
+        with self.__lock:
+            self.clear()
+            IO.cleanup()
 
     def clear(self) -> None:
         """Clear the display by sending 0x7F to all digits"""
-        b: int = self.__brightness
-        point: bool = self.__double_point
-        self.__brightness = 0
-        self.__double_point = False
-        data: list[int] = [0x7F, 0x7F, 0x7F, 0x7F]
-        self.show(data)
-        # Restore previous settings:
-        self.__brightness = b
-        self.__double_point = point
+        with self.__lock:
+            b: int = self.__brightness
+            point: bool = self.__double_point
+            self.__brightness = 0
+            self.__double_point = False
+            data: list[int] = [0x7F, 0x7F, 0x7F, 0x7F]
+            self.show(data)
+            # Restore previous settings:
+            self.__brightness = b
+            self.__double_point = point
 
     def show(self, data: list[int]) -> None:
         """
         Show the data on the display.
         Data should be a list of 4 integers (0-15) or 0x7F for blank.
         """
-        for i in range(0, 4):
-            self.__current_data[i] = data[i]
+        if len(data) != 4:
+            raise ValueError("TM1637 display data must contain exactly 4 values")
 
-        self.start()
-        self.write_byte(ADDR_AUTO)
-        self.br()
-        self.write_byte(STARTADDR)
-        for i in range(0, 4):
-            self.write_byte(self.coding(data[i]))
-        self.br()
-        self.write_byte(0x88 + int(self.__brightness))
-        self.stop()
+        display_data = list(data)
+        for i, value in enumerate(display_data):
+            if value != 0x7F and not 0 <= value <= 15:
+                raise ValueError("TM1637 display values must be 0-15 or 0x7F")
+
+        with self.__lock:
+            self.__current_data = display_data
+
+            self.start()
+            self.write_byte(ADDR_AUTO)
+            self.br()
+            self.write_byte(STARTADDR)
+            for i in range(0, 4):
+                self.write_byte(self.coding(display_data[i]))
+            self.br()
+            self.write_byte(0x88 + int(self.__brightness))
+            self.stop()
 
     def set_brightness(self, percent: float) -> None:
         """Accepts percent brightness from 0 - 1"""
-        max_brightness: float = 7.0
-        brightness: int = math.ceil(max_brightness * percent)
-        brightness = max(brightness, 0)
-        if self.__brightness != brightness:
-            self.__brightness = brightness
-            self.show(self.__current_data)
+        if not math.isfinite(percent):
+            return
+        percent = min(max(float(percent), 0.0), 1.0)
+        brightness: int = min(7, max(0, math.ceil(7.0 * percent)))
+        with self.__lock:
+            if self.__brightness != brightness:
+                self.__brightness = brightness
+                self.show(self.__current_data)
 
     def show_double_point(self, on: bool) -> None:
         """Show or hide double point divider"""
-        if self.__double_point != on:
-            self.__double_point = on
-            self.show(self.__current_data)
+        with self.__lock:
+            if self.__double_point != on:
+                self.__double_point = on
+                self.show(self.__current_data)
 
     def write_byte(self, data: int) -> None:
         """Write a byte to the display."""
