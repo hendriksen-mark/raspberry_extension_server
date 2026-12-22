@@ -17,3 +17,4 @@ RPi.GPIO
 rpi-ws281x
 adafruit-circuitpython-dht
 pigpio
+gpiod>=2.2.2,<3
